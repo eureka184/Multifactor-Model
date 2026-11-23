@@ -1,0 +1,19 @@
+# 当前工作流：2019—2025；2018仅为滚动窗口预热，不计入业绩。
+start: '2019-01-01'
+end: '2025-12-31'
+warmup_start: '2018-01-01'
+research_end: '2023-12-31'
+validation_end: '2024-12-31'
+neutralization: industry_l1
+normalization: zscore  # 可改为 median，按截面中位数与 MAD 标准化
+winsor_method: mad  # 改为 quantile 即启用下方的分位数缩尾
+winsor_quantile: 0.025  # 两端分别取 2.5% 和 97.5% 分位点
+winsor_k: 3.0
+delay: 1
+decay: 0
+quantiles: 5
+horizons: [1, 5, 20]
+strict_pit: false
+# 当日风险警示与实际上市周年日筛选
+exclude_st: true
+min_listing_years: 1
