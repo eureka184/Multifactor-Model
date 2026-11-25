@@ -231,9 +231,9 @@ def create_report(out, name, report_data, summary, metrics, metadata):
             ic[['ic', 'rank_ic']].cumsum().plot(ax=ax[0, 1], title='累计IC（求和）')
             ic.groupby(ic.index.year)[['ic', 'rank_ic']].mean().plot.bar(ax=ax[1, 0], title='年度平均IC')
             monthly = ic.rank_ic.groupby([ic.index.year, ic.index.month]).mean().unstack().reindex(columns=range(1, 13))
-            im = ax[1, 1].imshow(monthly, aspect='auto', cmap='RdBu_r', vmin=-1, vmax=1)
+            im = ax[1, 1].imshow(monthly, aspect='auto', cmap='RdBu_r', vmin=-0.20, vmax=0.20)
             ax[1, 1].set_xticks(range(12), range(1,13)); ax[1, 1].set_yticks(range(len(monthly)), monthly.index)
-            ax[1, 1].set_title('月度平均RankIC'); fig.colorbar(im, ax=ax[1, 1])
+            ax[1, 1].set_title('月度平均RankIC'); fig.colorbar(im, ax=ax[1, 1], extend='both')
             fig.tight_layout(); image = f'ic_{h}.png'; fig.savefig(out/image, dpi=110); images.append(image)
             pdf.savefig(fig); plt.close(fig)
             if nav.empty:
@@ -244,6 +244,25 @@ def create_report(out, name, report_data, summary, metrics, metadata):
             (nav.ffill().iloc[-1]-1).plot.bar(ax=ax[1, 1], title='全期累计收益')
             fig.tight_layout(); image=f'nav_{h}.png'; fig.savefig(out/image, dpi=110); images.append(image)
             pdf.savefig(fig); plt.close(fig)
+            selected = [name for name in ('long_G5', 'LS_outer', 'LS_inner') if name in nav]
+            if selected:
+                from matplotlib.ticker import PercentFormatter
+                values = nav[selected]
+                drawdown = values / values.cummax().clip(lower=1.0) - 1
+                fig, ax = plt.subplots(figsize=(12, 5))
+                for strategy, series in drawdown.items():
+                    line, = ax.plot(series.index, series, linewidth=1, label=strategy)
+                    ax.fill_between(series.index, series, 0, color=line.get_color(), alpha=.18)
+                ax.set(title=f'{h}日持仓周期：历史回撤', ylabel='回撤', ylim=(None, 0))
+                ax.yaxis.set_major_formatter(PercentFormatter(1))
+                ax.grid(axis='y', alpha=.25)
+                ax.legend()
+                fig.tight_layout()
+                image = f'drawdown_{h}.png'
+                fig.savefig(out/image, dpi=120)
+                images.append(image)
+                pdf.savefig(fig)
+                plt.close(fig)
             # 将完整统计表写进PDF，数值CSV保留全部精度。
             tables = [summary[(summary.horizon == h) & (summary.period == 'all')].set_index('metric')[['n','mean','ir','skew','excess_kurtosis','t_iid','p_iid','t_hac','p_hac']],
                       metrics[(metrics.horizon == h) & (metrics.period == 'all')].set_index('strategy')[['annual_return','volatility','sharpe_rf0','max_drawdown','period_win_rate','pnl']]]
@@ -251,8 +270,8 @@ def create_report(out, name, report_data, summary, metrics, metadata):
             for axis, table in zip(axes, tables):
                 axis.axis('off'); axis.set_title(f'{h}日周期统计（胜率为持有期毛收益>0占比）')
                 artist = axis.table(cellText=table.round(4).astype(str).values, rowLabels=table.index,
-                                    colLabels=table.columns, loc='center')
-                artist.auto_set_font_size(False); artist.set_fontsize(8); artist.scale(1, 1.6)
+                                    colLabels=table.columns, bbox=[0, 0, 1, 0.94])
+                artist.auto_set_font_size(False); artist.set_fontsize(8)
             fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
             fig, axes = plt.subplots(2, 1, figsize=(12, 8))
             monthly = pd.read_csv(out/f'period_{h}'/'monthly_returns.csv', index_col=0, parse_dates=True)
