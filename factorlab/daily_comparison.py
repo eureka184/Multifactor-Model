@@ -3,8 +3,7 @@ import numpy as np
 import pandas as pd
 
 from .analytics import future_labels
-from .data import expand_intervals
-from .signals import prepare_signals
+from .signals import prepare_signals, neutralization_inputs
 from .single_factor import ic_statistics, period_statistics, quantile_groups
 
 
@@ -32,14 +31,12 @@ def prepare_daily_inputs(panel, factors, config):
     symbols = sorted(panel.bars.symbol.unique())
     member = panel.selection_members(calendar, symbols, config)
     eligible = panel.matrix("eligible", calendar, symbols).fillna(False).astype(bool)
-    groups = (pd.DataFrame("market", index=calendar, columns=symbols)
-              if config.neutralization in {"none", "market"} else
-              expand_intervals(panel.groups, calendar, symbols, config.neutralization))
+    groups, size = neutralization_inputs(panel, calendar, symbols, config)
     opens = panel.matrix("adj_open", calendar, symbols)
     def aligned():
         for name, raw in factors:
             stages, _ = prepare_signals(raw.reindex(index=calendar, columns=symbols),
-                                        member, eligible, groups, config)
+                                        member, eligible, groups, config, size=size)
             yield name, stages["delayed"]
     return opens, aligned()
 

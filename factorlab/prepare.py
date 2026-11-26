@@ -11,6 +11,7 @@ import requests
 
 from .config import Config
 from .data import Panel, interval_presence
+from .quarterly_cap import fill_quarterly_cap
 from .providers import BaoStockProvider, snapshots_to_intervals
 
 URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
@@ -128,10 +129,16 @@ def prepare_dataset(start, end, output, cache):
                 cap_frames.append(download_cap(symbol, start, last, cap_cache))
             except RuntimeError as exc:
                 cap_failures[symbol] = str(exc.__cause__ or exc)
-    if not frames or not cap_frames:
-        raise RuntimeError("未获得行情或总市值记录，请检查数据源后复用缓存重跑")
-    bars, audit = assemble_bars(pd.concat(frames, ignore_index=True),
-                                pd.concat(cap_frames, ignore_index=True), ipo, calendar)
+    if not frames:
+        raise RuntimeError("未获得行情记录，请检查数据源后复用缓存重跑")
+    prices = pd.concat(frames, ignore_index=True)
+    caps = (pd.concat(cap_frames, ignore_index=True) if cap_frames else
+            prices[["date", "symbol"]].iloc[:0].assign(CLOSE_PRICE=np.nan, TOTAL_MARKET_CAP=np.nan))
+    bars, audit = assemble_bars(prices, caps, ipo, calendar)
+    with BaoStockProvider(cache / "baostock") as provider:
+        fill_quarterly_cap(bars, calendar, provider)
+    audit["quarterly_cap_rows"] = int(bars.share_pub_date.notna().sum())
+    audit["missing_rows"]["total_market_cap"] = int(bars.total_market_cap.isna().sum())
     audit.update(price_failures=price_failures, cap_failures=cap_failures)
     members = interval_presence(membership, calendar, symbols)
     has_bar = (bars.assign(present=True).pivot(index="date", columns="symbol", values="present")

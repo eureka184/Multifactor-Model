@@ -17,7 +17,50 @@ def winsorize(frame, method='mad', k=3., quantile=.05):
     return frame.clip(lower=lower, upper=upper, axis=0)
 
 
-def prepare_signals(raw, membership, eligible, groups, config):
+def industry_size_residual(scores, industry, size, bp=None, min_group_size=1):
+    """组内去均值后做截面 OLS，同时控制行业固定效应和连续暴露。"""
+    out = np.full(scores.shape, np.nan)
+    predictors = [size.to_numpy()]
+    if bp is not None:
+        predictors.append(bp.to_numpy())
+    for day, (y, group) in enumerate(zip(scores.to_numpy(), industry)):
+        x = np.column_stack([p[day] for p in predictors])
+        valid = np.isfinite(y) & np.isfinite(x).all(axis=1) & (group >= 0)
+        if not valid.any():
+            continue
+        counts = np.bincount(group[valid], minlength=int(group.max()) + 1)
+        valid &= counts[group.clip(min=0)] >= min_group_size
+        g = group[valid]
+        if len(g) <= len(np.unique(g)) + len(predictors):
+            continue
+        counts = np.bincount(g)[g]
+        yy = y[valid] - np.bincount(g, weights=y[valid])[g] / counts
+        xx = x[valid]
+        for col in xx.T:
+            col -= np.bincount(g, weights=col)[g] / counts
+        beta = np.linalg.lstsq(xx, yy, rcond=None)[0]
+        out[day, valid] = yy - xx @ beta
+    return pd.DataFrame(out, index=scores.index, columns=scores.columns)
+
+
+def neutralization_inputs(panel, dates, symbols, config):
+    """展开信号日行业与上一交易日已可用的对数总市值。"""
+    from .data import expand_intervals
+
+    if config.neutralization in {"none", "market"}:
+        return None, None
+    field = "industry_l1" if config.neutralization == "industry_market_cap" else config.neutralization
+    groups = expand_intervals(panel.groups, dates, symbols, field)
+    if config.neutralization != "industry_market_cap":
+        return groups, None
+    cap = panel.matrix("total_market_cap", dates, symbols).shift(1)
+    available = panel.matrix("total_market_cap_available_from", dates, symbols).shift(1)
+    known = available.le(pd.Series(dates, index=dates), axis=0)
+    size = np.log(cap.where(known & cap.gt(0) & np.isfinite(cap)))
+    return groups, size
+
+
+def prepare_signals(raw, membership, eligible, groups, config, size=None):
     # 先限制当时可参与研究的股票，再进行截面运算，防止池外股票影响排名。
     source = raw.where(membership & eligible)
     clipped = winsorize(source, config.winsor_method, config.winsor_k, config.winsor_quantile)
@@ -26,6 +69,13 @@ def prepare_signals(raw, membership, eligible, groups, config):
     if config.neutralization == "market":
         neutral = clipped.sub(clipped.mean(axis=1), axis=0)
         neutral.loc[input_count < config.min_group_size] = np.nan
+    elif config.neutralization == "industry_market_cap":
+        if size is None:
+            raise ValueError("行业市值中性化需要已按可用日期对齐的对数总市值")
+        labels = groups.reindex_like(clipped).replace("", np.nan)
+        codes = pd.factorize(labels.to_numpy().ravel())[0].reshape(labels.shape)
+        neutral = industry_size_residual(clipped, codes, size.reindex_like(clipped),
+                                         min_group_size=config.min_group_size)
     elif config.neutralization != "none":
         # 只展开有效观测，按信号日及行业批量去均值。
         values = clipped.to_numpy(dtype=float)

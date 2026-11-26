@@ -4,7 +4,7 @@
 """
 import numpy as np
 import pandas as pd
-from .signals import winsorize
+from .signals import winsorize, industry_size_residual as _industry_size_residual
 
 
 TEAM_COIN_FAMILIES = ("d1_std_rev", "d1_tnv_rev", "d0_std_rev", "d0_tnv_rev",
@@ -101,28 +101,6 @@ def path_adjusted_reversal(panel, config=None):
     path = close.diff(20) / distance.replace(0, np.nan)
     ret = np.log(close / close.shift(20))
     return -_daily_residual(_caitong_standardize(ret, universe), _caitong_standardize(path, universe))
-
-
-def _industry_size_residual(scores, industry, size, bp=None):
-    """组内去均值后做截面 OLS，同时控制行业固定效应和连续暴露。"""
-    out = np.full(scores.shape, np.nan)
-    predictors = [size.to_numpy()]
-    if bp is not None:
-        predictors.append(bp.to_numpy())
-    for day, (y, group) in enumerate(zip(scores.to_numpy(), industry)):
-        x = np.column_stack([p[day] for p in predictors])
-        valid = np.isfinite(y) & np.isfinite(x).all(axis=1) & (group >= 0)
-        g = group[valid]
-        if len(g) <= len(np.unique(g)) + len(predictors):
-            continue
-        counts = np.bincount(g)[g]
-        yy = y[valid] - np.bincount(g, weights=y[valid])[g] / counts
-        xx = x[valid]
-        for col in xx.T:
-            col -= np.bincount(g, weights=col)[g] / counts
-        beta = np.linalg.lstsq(xx, yy, rcond=None)[0]
-        out[day, valid] = yy - xx @ beta
-    return pd.DataFrame(out, index=scores.index, columns=scores.columns)
 
 
 def _available_exposure(panel, dates, symbols, field, availability):

@@ -51,12 +51,22 @@ class BaoStockProvider:
     @staticmethod
     def validate_response(frame, name, kwargs):
         """请求超时后旧响应可能留在socket中；必须核对字段、股票和日期。"""
+        if name == "query_profit_data":
+            required = {"code", "pubDate", "statDate", "totalShare"}
+            if not required.issubset(frame.columns) or not frame.code.eq(kwargs["code"]).all():
+                raise ValueError("季报响应不匹配")
+            dates = pd.to_datetime(frame.statDate, errors="raise")
+            if not (dates.dt.year.eq(kwargs["year"]) & dates.dt.quarter.eq(kwargs["quarter"])).all():
+                raise ValueError("季报报告期不匹配")
+            return
         if frame.empty:
             raise ValueError(f'{name} 返回空数据')
         if name == 'query_history_k_data_plus':
             missing = set(kwargs['fields'].split(',')) - set(frame.columns)
             if missing:
                 raise ValueError(f'响应字段不匹配: {missing}')
+            if frame.columns.tolist() != kwargs['fields'].split(','):
+                raise ValueError('行情响应字段与请求不一致，需重新获取')
             if 'code' in frame and not frame.code.eq(kwargs['code']).all():
                 raise ValueError('响应股票代码与请求不匹配')
             if 'date' in frame:

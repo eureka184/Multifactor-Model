@@ -6,9 +6,9 @@ import yaml
 
 @dataclass(frozen=True)
 class Config:
-    start: str = "2019-01-01"
+    start: str = "2016-01-01"
     end: str = "2025-12-31"
-    warmup_start: str = "2018-01-01"
+    warmup_start: str = "2014-10-01"
     research_end: str = "2023-12-31"
     validation_end: str = "2024-12-31"
     neutralization: str = "industry_l1"

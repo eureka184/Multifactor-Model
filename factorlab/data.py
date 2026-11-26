@@ -57,7 +57,13 @@ class Panel:
                     raise ValueError(f"{name} 存在重叠区间")
         if config.strict_pit and not self.manifest.get("pit_verified", False):
             raise ValueError("数据尚未通过时点覆盖验收；可在演示配置关闭 strict_pit，但报告会保留警告")
-        if config.neutralization not in {"none", "market"} and config.neutralization not in self.groups:
+        if config.neutralization == "industry_market_cap":
+            if "industry_l1" not in self.groups:
+                raise ValueError("行业市值中性化需要 industry_l1")
+            needed = {"total_market_cap", "total_market_cap_available_from"}
+            if not needed.issubset(self.bars.columns):
+                raise ValueError("行业市值中性化需要总市值及其可用日期")
+        elif config.neutralization not in {"none", "market"} and config.neutralization not in self.groups:
             raise ValueError(f"缺少分组字段 {config.neutralization}")
         calendar = pd.DatetimeIndex(pd.to_datetime(self.manifest["calendar"]))
         if calendar.has_duplicates or not calendar.is_monotonic_increasing:

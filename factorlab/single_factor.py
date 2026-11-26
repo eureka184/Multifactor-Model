@@ -5,8 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 from scipy import stats
-from .data import expand_intervals
-from .signals import prepare_signals
+from .signals import prepare_signals, neutralization_inputs
 from .analytics import future_labels
 
 
@@ -51,6 +50,14 @@ def ic_statistics(values, spacing=1):
     return result
 
 
+def annual_information_ratio(excess, frequency):
+    """按有效持有期超额的样本标准差计算年化信息比率。"""
+    tracking_error = excess.std(ddof=1)
+    if not np.isfinite(tracking_error) or tracking_error <= 1e-14:
+        return np.nan
+    return excess.mean() / tracking_error * np.sqrt(frequency)
+
+
 def period_statistics(returns, h, config):
     """按已观察的持有期收益计算，波动和回撤只反映调仓频率。"""
     r = returns.dropna()
@@ -74,6 +81,31 @@ def period_statistics(returns, h, config):
     return result
 
 
+def rebalance_turnovers(labels, opens, schedule, config, strategies):
+    """每次调仓买卖金额之和/组合净值；初始建仓计入。"""
+    from .daily_comparison import _portfolio
+
+    groups = labels.reindex(index=schedule, columns=opens.columns)
+    prices = opens.reindex(schedule)
+    realized = prices.shift(-1) / prices - 1
+    result = {}
+    for strategy in strategies:
+        if strategy == "LS_outer":
+            high, low, scale = config.quantiles, 1, config.gross_exposure / 2
+        elif strategy == "LS_inner":
+            high, low, scale = config.quantiles - 1, 2, config.gross_exposure / 2
+        else:
+            high, low = int(strategy.split("_G")[1]), None
+            scale = -config.gross_exposure if strategy.startswith("short_") else config.gross_exposure
+        held = groups.eq(high)
+        weights = held.div(held.sum(axis=1).clip(lower=1), axis=0) * scale
+        if low is not None:
+            short = groups.eq(low)
+            weights -= short.div(short.sum(axis=1).clip(lower=1), axis=0) * scale
+        _, result[strategy] = _portfolio(weights, realized, realized)
+    return pd.DataFrame(result)
+
+
 def run_single_factor(panel, raw, config, output, name='external', write_report=True):
     quality = panel.validate(config)
     out = Path(output)
@@ -85,9 +117,8 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
     raw = raw.reindex(index=dates, columns=symbols)
     member = panel.selection_members(dates, symbols, config)
     eligible = panel.matrix('eligible', dates, symbols).fillna(False).astype(bool)
-    groups = (pd.DataFrame('market', index=dates, columns=symbols) if config.neutralization in {'none', 'market'}
-              else expand_intervals(panel.groups, dates, symbols, config.neutralization))
-    stages, coverage = prepare_signals(raw, member, eligible, groups, config)
+    groups, size = neutralization_inputs(panel, dates, symbols, config)
+    stages, coverage = prepare_signals(raw, member, eligible, groups, config, size=size)
     trading_dates = dates[dates >= config.start]
     signal = stages['neutral'].loc[trading_dates]
     if signal.notna().sum().sum() == 0:
@@ -169,11 +200,15 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
             returns[key] = config.gross_exposure * (group_ret[high] - group_ret[low]) / 2
             excess[key] = returns[key]
 
+        turnover = rebalance_turnovers(labels, open_prices, schedule, config, returns.columns)
+        turnover.to_csv(folder/'turnovers.csv')
         returns.to_csv(folder/'rebalance_period_returns.csv')
         excess.to_csv(folder/'period_excess_returns.csv')
         excess.cumsum().to_csv(folder/'cumulative_arithmetic_excess.csv')
         # 收益明细按入场日索引；净值和月度统计只在出场时确认收益。
         realized = returns.loc[usable].set_axis(pd.DatetimeIndex(exit_dates[usable], name='exit_date'))
+        realized_turnover = turnover.loc[usable].set_axis(realized.index)
+        realized_excess = excess.loc[usable].set_axis(realized.index)
         navs = (1 + realized).cumprod()
         navs.to_csv(folder/'net_values.csv')
         monthly_returns = (1 + realized).resample('ME').prod(min_count=1) - 1
@@ -184,17 +219,24 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
                   'test': realized.loc[realized.index > config.validation_end]}
         for period, part in slices.items():
             for key in returns:
+                active = realized_excess.loc[part.index, key]
                 metric_rows.append({'horizon': h, 'strategy': key, 'period': period,
-                                    **period_statistics(part[key], h, config)})
+                                    **period_statistics(part[key], h, config),
+                                    'turnovers': realized_turnover.loc[part.index, key].where(part[key].notna()).mean(),
+                                    'annual_excess_return': active.mean() * config.annualization / h,
+                                    'information_ratio': annual_information_ratio(active, config.annualization / h)})
         report_data.append((h, ic_frame, navs))
     summary, metrics = pd.DataFrame(summaries), pd.DataFrame(metric_rows)
+    metrics.insert(metrics.columns.get_loc('sharpe_rf0') + 1, 'information_ratio', metrics.pop('information_ratio'))
     summary.to_csv(out/'ic_summary.csv', index=False)
     metrics.to_csv(out/'portfolio_summary.csv', index=False)
     metadata = {'factor': name, 'config': config.to_dict(), 'quality': quality, 'data_manifest': panel.manifest,
                 'return_method': 'equal_weight_open_to_open_gross_v1',
                 'raw_factor_sha256': hashlib.sha256(pd.util.hash_pandas_object(raw).values.tobytes()).hexdigest(),
                 'group_order': 'low_to_high',
-                'notes': ['G1=最低值，最后一组为最高值；分组仅依据信号，未按未来收益反转方向。',
+                'notes': ['turnovers 为有效持有期入场时的平均双边换手率，考虑价格漂移并包含首次建仓。',
+                          '年化超额为有效持有期算术超额的均值乘以年交易日数/持仓周期。',
+                          'G1=最低值，最后一组为最高值；分组仅依据信号，未按未来收益反转方向。',
                           '分层组合用于单因子诊断，不保证组合行业净敞口为零。',
                           '组内等权，无单股上限和费用；多空两侧各分总敞口的一半。组员缺开盘价则该组当期毛收益缺失。',
                           '净值及绩效仅复合已观察区间，月度按出场日归属；回撤按持有期末观测。',
@@ -206,6 +248,9 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
 
 
 def create_report(out, name, report_data, summary, metrics, metadata):
+    metrics = metrics.loc[~metrics['strategy'].str.startswith('short_G')].copy()
+    if 'turnovers' not in metrics:
+        metrics['turnovers'] = np.nan
     import html
     import matplotlib
     matplotlib.use('Agg')
@@ -244,7 +289,7 @@ def create_report(out, name, report_data, summary, metrics, metadata):
             (nav.ffill().iloc[-1]-1).plot.bar(ax=ax[1, 1], title='全期累计收益')
             fig.tight_layout(); image=f'nav_{h}.png'; fig.savefig(out/image, dpi=110); images.append(image)
             pdf.savefig(fig); plt.close(fig)
-            selected = [name for name in ('long_G5', 'LS_outer', 'LS_inner') if name in nav]
+            selected = [name for name in (f"long_G{config['quantiles']}", 'LS_outer', 'LS_inner') if name in nav]
             if selected:
                 from matplotlib.ticker import PercentFormatter
                 values = nav[selected]
@@ -265,7 +310,7 @@ def create_report(out, name, report_data, summary, metrics, metadata):
                 plt.close(fig)
             # 将完整统计表写进PDF，数值CSV保留全部精度。
             tables = [summary[(summary.horizon == h) & (summary.period == 'all')].set_index('metric')[['n','mean','ir','skew','excess_kurtosis','t_iid','p_iid','t_hac','p_hac']],
-                      metrics[(metrics.horizon == h) & (metrics.period == 'all')].set_index('strategy')[['annual_return','volatility','sharpe_rf0','max_drawdown','period_win_rate','pnl']]]
+                      metrics[(metrics.horizon == h) & (metrics.period == 'all')].set_index('strategy')[['annual_return','annual_excess_return','volatility','sharpe_rf0','information_ratio','turnovers','max_drawdown','period_win_rate','pnl']]]
             fig, axes = plt.subplots(2, 1, figsize=(12, 8))
             for axis, table in zip(axes, tables):
                 axis.axis('off'); axis.set_title(f'{h}日周期统计（胜率为持有期毛收益>0占比）')
