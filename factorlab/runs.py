@@ -19,7 +19,7 @@ def finish_run(directory, entries):
 
 
 def team_selection(root):
-    batch = completed_run(root, "team_families_research2016_test2024_20261120")
+    batch = completed_run(root, "team_families_research2019_test2025")
     families = json.loads((batch / "complete.json").read_text(encoding="utf-8"))
     windows = yaml.safe_load((root / "configs/team_windows.yaml").read_text(encoding="utf-8"))
     selection = {f"{family}_{window}": batch / families[family] for family, window in windows.items()}
