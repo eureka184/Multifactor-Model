@@ -33,14 +33,14 @@ python -m jupyterlab
 
 ## 六个研究 notebooks
 
-| 顺序 | 研究内容 |
-|---|---|
-| [01 reversal5](notebooks/01_reversal5.ipynb) | 用 `1 − 当日复权收盘价 / 五个交易日前复权收盘价` 验证单因子流程能否跑通，查看 1、5、20 日 Rank IC、五组及多空净值 |
-| [02 球队硬币家族回测](notebooks/02_team_coin_factors.ipynb) | 全天、日内、隔夜三种收益定义，各搭配波动率或换手率翻转。六个家族各扫描 3–63 日，保存 366 个候选的全期逐股分数与逐日 IC，并筛选出表现较好的六个窗口 |
-| [03 球队硬币相关性](notebooks/03_team_coin_correlation.ipynb) | 读取 02 的六个入选窗口及六个 20 日窗口，共十二个因子，在研究期比较截面相关、排名相关、单因子回归收益率相关和 VIF |
-| [04 球队硬币复合](notebooks/04_team_coin_composite.ipynb) | 读取同一批 02 分数，用六个入选窗口、四个入选窗口及六个均为 20 日窗口的三份名单，分别比较等权、排序及基于历史收益率回归或 IC 的五种复合方法 |
-| [05 财通单因子](notebooks/05_caitong_factors.ipynb) | 独立检验路径调整反转、复合动量、反弹调整后的特质低波动 |
-| [06 财通等权复合](notebooks/06_caitong_composite.ipynb) | 读取 05 的三个收盘分数，仅对三项都有效的股票等权合成，并与三个单因子做同期比较 |
+| Notebook | 研究内容 | 主要导出结果 |
+|---|---|---|
+| [01 reversal5](notebooks/01_reversal5.ipynb) | 用 `1 − 当日复权收盘价 / 五个交易日前复权收盘价` 验证单因子流程能否跑通，查看 1、5、20 日 Rank IC、五组及多空净值 | 1、5、20 日 IC 与组合绩效汇总、各组收益和净值、逐股分数及 HTML/PDF 报告。[五日反转样例（PDF，2019–2025 年批次）](reports/01_reversal5.pdf) |
+| [02 球队硬币家族回测](notebooks/02_team_coin_factors.ipynb) | 全天、日内、隔夜三种收益定义，各搭配波动率或换手率翻转。六个家族各扫描 3–63 日，保存 366 个候选的全期逐股分数与逐日 IC，并筛选出表现较好的六个窗口 | 每个家族一份研究期窗口汇总（`research_summary.xlsx`，另附 CSV），并导出逐股分数、逐日 IC、累计 IC、G5 与外层多空累计收益。[六个因子的研究期窗口汇总（Excel）](reports/research_summary.xlsx) |
+| [03 球队硬币相关性](notebooks/03_team_coin_correlation.ipynb) | 读取 02 的六个入选窗口及六个 20 日窗口，共十二个因子，在研究期比较截面相关、排名相关、单因子回归收益率相关和 VIF | 三类相关矩阵、分年度排名相关表、因子配对汇总、逐日回归系数、VIF 诊断与相关性热力图。[三类相关性矩阵热力图](reports/correlation_heatmaps.png) |
+| [04 球队硬币复合](notebooks/04_team_coin_composite.ipynb) | 读取同一批 02 分数，用六个入选窗口、四个入选窗口及六个均为 20 日窗口的三份名单，分别比较等权、排序及基于历史收益率回归或 IC 的五种复合方法 | 三份名单 × 五种方法的研究期与测试期对照表（[comparison.xlsx](reports/comparison.xlsx)）、复合分数、权重、累计 IC、G5 与多空收益曲线。[复合对照报告（PDF）](reports/04_team_coin_composite.pdf) |
+| [05 财通单因子](notebooks/05_caitong_factors.ipynb) | 独立检验路径调整反转、复合动量、反弹调整后的特质低波动 | 每项分别导出各阶段分数、1/5/20 日 IC、分组绩效与 HTML/PDF 报告。查看 PDF：[路径调整反转](reports/05_path_reversal.pdf) · [复合动量](reports/05_composite_momentum.pdf) · [反弹调整低波动](reports/05_rebound_low_vol.pdf) |
+| [06 财通等权复合](notebooks/06_caitong_composite.ipynb) | 读取 05 的三个收盘分数，仅对三项都有效的股票等权合成，并与三个单因子做同期比较 | 复合分数、分组持仓与收益、IC 和绩效汇总、净值及 HTML/PDF 报告。复合与三个单因子的 20 日 G10/G9 多头对照表在 notebook 内展示。[复合与三个单因子对照表](reports/06_caitong_composite.pdf) |
 
 先跑 02，再跑 03 和 04。先跑 05，再跑 06。下游自动读取最近一次完整上游批次。02 要保存每个候选的逐日逐股分数，是耗时和占用磁盘最多的一步。03 与 04 共用 [入选窗口](configs/team_windows.yaml)，默认四项组合移除日内换手率翻转和日内波动率翻转两个分量。
 
