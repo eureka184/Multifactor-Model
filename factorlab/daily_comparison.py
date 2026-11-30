@@ -4,7 +4,7 @@ import pandas as pd
 
 from .analytics import future_labels
 from .signals import prepare_signals, neutralization_inputs
-from .single_factor import ic_statistics, period_statistics, quantile_groups
+from .single_factor import annual_information_ratio, ic_statistics, period_statistics, quantile_groups
 
 
 def _portfolio(weights, forward, realized):
@@ -54,7 +54,18 @@ def daily_correlations(x, y):
                          "rank_ic": x.rank(axis=1).corrwith(y.rank(axis=1), axis=1).where(count >= 3)})
 
 
-def _summary(daily, portfolios, config):
+def eligible_pool_benchmark(panel, opens, config):
+    """入场日有有效开盘价的合资格股票等权收益，缺出场价则该日基准缺失。"""
+    calendar = pd.DatetimeIndex(pd.to_datetime(panel.manifest["calendar"]))
+    eligible = panel.matrix("eligible", calendar, opens.columns).fillna(False).astype(bool)
+    mask = panel.selection_members(opens.index, opens.columns, config)
+    mask &= eligible.shift(1, fill_value=False).loc[opens.index]
+    mask &= opens.gt(0) & np.isfinite(opens)
+    forward = future_labels(opens, 1, config)
+    return forward.where(mask).mean(axis=1).mask((mask & forward.isna()).any(axis=1))
+
+
+def _summary(daily, portfolios, config, benchmark=None):
     row = {}
     for metric in ("ic", "rank_ic"):
         stats = ic_statistics(daily[metric])
@@ -67,10 +78,14 @@ def _summary(daily, portfolios, config):
                     f"{strategy}_turnover": turnover.loc[daily.index].where(ret.notna()).mean(),
                     f"{strategy}_return": stats["total_return"],
                     f"{strategy}_max_drawdown": stats["max_drawdown"]})
+        if benchmark is not None and strategy.startswith("long"):
+            active = ret - benchmark.loc[ret.index]
+            row[f"{strategy}_annual_excess_return"] = active.mean() * config.annualization
+            row[f"{strategy}_information_ratio"] = annual_information_ratio(active, config.annualization)
     return row
 
 
-def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_factor=None):
+def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_factor=None, benchmark=None):
     """已按入场日对齐的信号直接进入五层评估，每段从现金起算。"""
     if config.horizons != [1] or config.quantiles != 5:
         raise ValueError("每日五层比较要求 horizons=[1] 且 quantiles=5")
@@ -108,11 +123,11 @@ def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_f
                 cumulative = ((1 + ret).cumprod() - 1).shift(1)
                 cumulative.iloc[0] = 0.
                 (long_returns if strategy == "longG5" else ls_returns)[name] = cumulative
-        summaries[name] = _summary(daily, portfolios, config)
+        summaries[name] = _summary(daily, portfolios, config, benchmark)
         cumulative_ic[name] = daily.ic.cumsum()
         if save_factor is not None:
             research = daily.loc[:config.research_end]
-            save_factor(name, signal, daily, _summary(research, portfolios, config))
+            save_factor(name, signal, daily, _summary(research, portfolios, config, benchmark))
     if not summaries:
         raise ValueError("至少需要一个因子")
     return {"factor_summary": pd.DataFrame.from_dict(summaries, orient="index").rename_axis("factor"),

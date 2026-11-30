@@ -1,0 +1,7 @@
+{
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "python-envs.defaultPackageManager": "ms-python.python:pip",
+    "jupyter.runStartupCommands": [
+        "import os, sys; from pathlib import Path; _dll_dir = Path(sys.prefix) / 'Library' / 'bin'; os.environ['PATH'] = str(_dll_dir) + os.pathsep + os.environ.get('PATH', '') if os.name == 'nt' and _dll_dir.is_dir() else os.environ.get('PATH', '')"
+    ]
+}
