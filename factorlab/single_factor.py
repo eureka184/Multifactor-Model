@@ -7,6 +7,7 @@ import pandas as pd
 from scipy import stats
 from .signals import prepare_signals, neutralization_inputs
 from .analytics import future_labels
+from .execution import execution_inputs, trading_mask, holding_returns, stale_policy_note
 
 
 def quantile_groups(signal, count):
@@ -48,6 +49,24 @@ def ic_statistics(values, spacing=1):
                   t_iid=float(t), p_iid=float(2*stats.t.sf(abs(t), n-1)), hac_lags=lag,
                   t_hac=float(hac_t), p_hac=float(2*stats.norm.sf(abs(hac_t))))
     return result
+
+
+def layer_weights(groups, long_group=None, short_group=None, cap=1., gross=1.):
+    weights = pd.DataFrame(0., index=groups.index, columns=groups.columns)
+    paired = long_group is not None and short_group is not None
+    for date, row in groups.iterrows():
+        longs = row.index[row == long_group] if long_group is not None else []
+        shorts = row.index[row == short_group] if short_group is not None else []
+        if paired:
+            budget = min(gross/2, len(longs)*cap, len(shorts)*cap)
+            if budget:
+                weights.loc[date, longs] = budget/len(longs)
+                weights.loc[date, shorts] = -budget/len(shorts)
+        else:
+            names = longs if long_group is not None else shorts
+            if len(names):
+                weights.loc[date, names] = (1 if long_group is not None else -1)*min(gross/len(names), cap)
+    return weights
 
 
 def annual_information_ratio(excess, frequency):
@@ -117,6 +136,7 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
     raw = raw.reindex(index=dates, columns=symbols)
     member = panel.selection_members(dates, symbols, config)
     eligible = panel.matrix('eligible', dates, symbols).fillna(False).astype(bool)
+    eligible &= trading_mask(panel, dates, symbols)
     groups, size = neutralization_inputs(panel, dates, symbols, config)
     stages, coverage = prepare_signals(raw, member, eligible, groups, config, size=size)
     trading_dates = dates[dates >= config.start]
@@ -132,8 +152,10 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
     labels.to_parquet(out/'group_assignments.parquet')
     summaries, metric_rows = [], []
     report_data = []
+    settlement_counts = {}
     benchmark_mask = member & eligible.shift(1, fill_value=False)
-    open_prices = panel.matrix('adj_open', dates, symbols)
+    open_prices = panel.matrix('adj_open', dates, symbols).where(trading_mask(panel, dates, symbols))
+    execution = execution_inputs(panel, trading_dates, symbols)
     for h in config.horizons:
         folder = out/f'period_{h}'
         folder.mkdir()
@@ -145,7 +167,7 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
         for boundary in (config.research_end, config.validation_end):
             usable &= ~((schedule <= pd.Timestamp(boundary)) & (exit_dates > boundary))
 
-        records, group_records, benchmark_returns = [], [], []
+        records, group_records = [], []
         group_ids = range(1, config.quantiles + 1)
         for date in schedule:
             section = pd.DataFrame({'factor': signal.loc[date], 'future': future.loc[date],
@@ -170,8 +192,6 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
                                       'n_assigned': len(members), 'n_valid': n, 'rank_ic': rank_ic,
                                       'gross_return': paired.future.mean() if n and n == len(members) else np.nan})
             records.append(row)
-            benchmark_members = section.future[benchmark_mask.loc[date]]
-            benchmark_returns.append(benchmark_members.mean(skipna=False))
 
         ic_frame = pd.DataFrame(records).set_index('date')
         ic_frame.to_csv(folder/'ic.csv')
@@ -184,24 +204,39 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
             for kind in ic_frame.columns.drop('n'):
                 summaries.append({'horizon': h, 'period': period, 'metric': kind, **ic_statistics(subset[kind], h)})
 
-        group_ret = groups_detail.pivot(index='date', columns='group', values='gross_return')
-        returns = group_ret.mul(config.gross_exposure).rename(columns=lambda g: f'long_G{g}')
-        benchmark = pd.Series(benchmark_returns, index=schedule, name='benchmark')
-        benchmark.to_csv(folder/'benchmark_period_returns.csv')
-        excess = returns.sub(benchmark, axis=0)
-        for g in sorted({1, 2, config.quantiles-1, config.quantiles}):
-            key = f'short_G{g}'
-            returns[key] = -config.gross_exposure * group_ret[g]
-            excess[key] = returns[key] + benchmark
         spreads = [('LS_outer', config.quantiles, 1)]
         if config.quantiles >= 4:
             spreads.append(('LS_inner', config.quantiles-1, 2))
-        for key, high, low in spreads:
-            returns[key] = config.gross_exposure * (group_ret[high] - group_ret[low]) / 2
-            excess[key] = returns[key]
-
-        turnover = rebalance_turnovers(labels, open_prices, schedule, config, returns.columns)
+        executed, turnover_rows, audit_rows = {}, {}, []
+        strategies = [(f'long_G{g}', g, None) for g in group_ids]
+        strategies += [(f'short_G{g}', None, g) for g in sorted({1, 2, config.quantiles-1, config.quantiles})]
+        strategies += spreads
+        for key, high, low in strategies:
+            weights = layer_weights(labels, high, low, gross=config.gross_exposure)
+            ret, turn, audit = holding_returns(weights, execution, config, h)
+            executed[key] = ret.loc[schedule]
+            turnover_rows[key] = turn.loc[schedule]
+            audit_rows.append(audit.assign(strategy=key))
+        returns = pd.DataFrame(executed)
+        turnover = pd.DataFrame(turnover_rows)
         turnover.to_csv(folder/'turnovers.csv')
+        # 基准也遵守同样的交易约束，避免把可执行组合与缺价均值相减。
+        benchmark_weights = benchmark_mask.loc[trading_dates].astype(float)
+        benchmark_weights = benchmark_weights.div(benchmark_weights.sum(axis=1).clip(lower=1), axis=0)
+        benchmark, _, benchmark_audit = holding_returns(benchmark_weights, execution, config, h)
+        audit_rows.append(benchmark_audit.assign(strategy='benchmark'))
+        audit_frame = pd.concat(audit_rows)
+        audit_frame.to_csv(folder/'execution_daily.csv')
+        counts = audit_frame.groupby('strategy')['assumed_settlement_count'].sum()
+        settlement_counts[f'period_{h}'] = {k: int(v) for k, v in counts.items() if v > 0}
+        benchmark = benchmark.loc[schedule].rename('benchmark')
+        benchmark.to_csv(folder/'benchmark_period_returns.csv')
+        excess = returns.copy()
+        for key in returns:
+            if key.startswith('long_'):
+                excess[key] = returns[key] - benchmark
+            elif key.startswith('short_'):
+                excess[key] = returns[key] + benchmark
         returns.to_csv(folder/'rebalance_period_returns.csv')
         excess.to_csv(folder/'period_excess_returns.csv')
         excess.cumsum().to_csv(folder/'cumulative_arithmetic_excess.csv')
@@ -231,15 +266,17 @@ def run_single_factor(panel, raw, config, output, name='external', write_report=
     summary.to_csv(out/'ic_summary.csv', index=False)
     metrics.to_csv(out/'portfolio_summary.csv', index=False)
     metadata = {'factor': name, 'config': config.to_dict(), 'quality': quality, 'data_manifest': panel.manifest,
-                'return_method': 'equal_weight_open_to_open_gross_v1',
+                'return_method': 'suspension_open_to_open_gross_v2',
+                'assumed_settlement_counts': settlement_counts,
                 'raw_factor_sha256': hashlib.sha256(pd.util.hash_pandas_object(raw).values.tobytes()).hexdigest(),
                 'group_order': 'low_to_high',
-                'notes': ['turnovers 为有效持有期入场时的平均双边换手率，考虑价格漂移并包含首次建仓。',
+                'notes': ['turnovers 为有效持有期入场时的实际成交平均双边换手率，包含首次建仓。',
                           '年化超额为有效持有期算术超额的均值乘以年交易日数/持仓周期。',
                           'G1=最低值，最后一组为最高值；分组仅依据信号，未按未来收益反转方向。',
                           '分层组合用于单因子诊断，不保证组合行业净敞口为零。',
-                          '组内等权，无单股上限和费用；多空两侧各分总敞口的一半。组员缺开盘价则该组当期毛收益缺失。',
-                          '净值及绩效仅复合已观察区间，月度按出场日归属；回撤按持有期末观测。',
+                          '目标组内等权、零费用；停牌禁止买卖、已有仓位保留，买不到留现金，只在调仓日重试。复权经济单位估值，各阶段独立起算。',
+                          '停牌沿用已知复权估值，复牌跳空计入收益；未知缺价不视为停牌。月度按出场日归属，回撤按持有期末观测。',
+                          stale_policy_note(config.stale_price_policy, config.max_stale_days),
                           'group_ic衡量分层单调性；within_rank_ic_G*衡量各组内部排序，至少3对有效观测。']}
     (out/'experiment.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf-8')
     if write_report:
@@ -327,7 +364,7 @@ def create_report(out, name, report_data, summary, metrics, metadata):
             axes[0].set_xticks(range(12), range(1,13)); axes[0].set_yticks(range(len(grid)), grid.index)
             axes[0].set_title(f'{h}日调仓：外层多空月度收益'); fig.colorbar(im, ax=axes[0])
             period_returns = pd.read_csv(out/f'period_{h}'/'rebalance_period_returns.csv', index_col=0, parse_dates=True)
-            period_returns[['LS_outer']].plot(ax=axes[1], title='调仓区间理论毛收益（末尾不完整区间不计）')
+            period_returns[['LS_outer']].plot(ax=axes[1], title='调仓区间停牌约束毛收益（末尾不完整区间不计）')
             fig.tight_layout(); image=f'returns_{h}.png'; fig.savefig(out/image, dpi=110); images.append(image)
             pdf.savefig(fig); plt.close(fig)
     warning_text = '<br>'.join(html.escape(x) for x in metadata['quality']['warnings']+metadata['notes'])

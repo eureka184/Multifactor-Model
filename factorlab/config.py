@@ -21,6 +21,8 @@ class Config:
     delay: int = 1
     gross_exposure: float = 1.0
     initial_cash: float = 1_000_000
+    max_stale_days: int = 20
+    stale_price_policy: str = "error"  # settle_last: 研究用末次可用估值假设现金结算
     annualization: int = 252
     horizons: list[int] = field(default_factory=lambda: [1, 5, 20])
     quantiles: int = 5
@@ -46,6 +48,10 @@ class Config:
             raise ValueError("去极值参数无效")
         if self.initial_cash <= 0 or self.min_group_size < 2 or self.quantiles < 2:
             raise ValueError("现金、组大小、分层数无效")
+        if type(self.max_stale_days) is not int or self.max_stale_days < 1:
+            raise ValueError("max_stale_days 必须为正整数")
+        if self.stale_price_policy not in {"error", "settle_last"}:
+            raise ValueError("stale_price_policy 必须为 error 或 settle_last")
         if not self.horizons or any(not isinstance(h, int) or h < 1 for h in self.horizons):
             raise ValueError("horizons 必须为正整数列表")
 

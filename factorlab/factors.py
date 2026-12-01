@@ -4,6 +4,7 @@
 """
 import numpy as np
 import pandas as pd
+from .execution import trading_mask
 from .signals import winsorize, industry_size_residual as _industry_size_residual
 
 
@@ -61,14 +62,15 @@ def team_coin_family(name, close, open_price, turn, universe, windows=range(3, 6
 def reversal5(panel):
     """收盘时计算过去五个交易日的负收益率。"""
     dates = pd.DatetimeIndex(panel.manifest["calendar"], name="date")
-    close = panel.matrix("adj_close", dates, sorted(panel.bars.symbol.unique()))
+    symbols = sorted(panel.bars.symbol.unique())
+    close = panel.matrix("adj_close", dates, symbols).where(trading_mask(panel, dates, symbols))
     return 1 - close / close.shift(5)
 
 
 def _caitong_inputs(panel, config):
     dates = pd.DatetimeIndex(panel.manifest["calendar"], name="date")
     symbols = pd.Index(sorted(panel.bars.symbol.unique()), name="symbol")
-    traded = panel.matrix("tradestatus", dates, symbols).astype(float).eq(1)
+    traded = trading_mask(panel, dates, symbols)
     universe = panel.selection_members(dates, symbols, config)
     universe &= traded & panel.matrix("eligible", dates, symbols).eq(True)
     close = panel.matrix("adj_close", dates, symbols).where(traded)

@@ -63,11 +63,11 @@ def test_cross_family_selection_reuses_ic_and_defers_beta(tmp_path, monkeypatch)
         run_family_test(panel, [("a", raw), ("unused", -raw)], config, tmp_path/"first")
         run_family_test(panel, [("b", raw.shift(1))], config, tmp_path/"second")
     selection = {"a": tmp_path/"first", "b": tmp_path/"second"}
-    opens, signals, daily, saved_config = load_selected_factors(selection)
+    opens, signals, daily, saved_config, execution = load_selected_factors(selection, include_execution=True)
     assert saved_config == config
     assert list(signals) == list(daily) == list(selection)
     assert all(list(frame) == ["n", "ic", "rank_ic"] for frame in daily.values())
-    research = aligned_daily_tables(opens, signals.items(), config, end=config.research_end)
+    research = aligned_daily_tables(opens, signals.items(), config, end=config.research_end, execution=execution)
     result = pd.read_csv(tmp_path/"first/research_summary.csv", index_col=0)
     pd.testing.assert_series_equal(result.loc["a"], research["factor_summary"].loc["a"])
     kwargs = dict(min_periods=3, min_stocks=5)

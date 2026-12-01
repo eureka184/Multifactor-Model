@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 
 from .analytics import future_labels
+from .execution import execution_inputs, trading_mask, holding_returns
 from .signals import prepare_signals, neutralization_inputs
 from .single_factor import annual_information_ratio, ic_statistics, period_statistics, quantile_groups
 
@@ -31,8 +32,9 @@ def prepare_daily_inputs(panel, factors, config):
     symbols = sorted(panel.bars.symbol.unique())
     member = panel.selection_members(calendar, symbols, config)
     eligible = panel.matrix("eligible", calendar, symbols).fillna(False).astype(bool)
+    eligible &= trading_mask(panel, calendar, symbols)
     groups, size = neutralization_inputs(panel, calendar, symbols, config)
-    opens = panel.matrix("adj_open", calendar, symbols)
+    opens = panel.matrix("adj_open", calendar, symbols).where(trading_mask(panel, calendar, symbols))
     def aligned():
         for name, raw in factors:
             stages, _ = prepare_signals(raw.reindex(index=calendar, columns=symbols),
@@ -44,7 +46,7 @@ def prepare_daily_inputs(panel, factors, config):
 def daily_factor_tables(panel, factors, config):
     """factors 是 (名称, 原始日期×股票矩阵) 迭代器。返回四个 DataFrame。"""
     opens, aligned = prepare_daily_inputs(panel, factors, config)
-    return aligned_daily_tables(opens, aligned, config)
+    return aligned_daily_tables(opens, aligned, config, execution=execution_inputs(panel, opens.index, opens.columns))
 
 
 def daily_correlations(x, y):
@@ -54,15 +56,19 @@ def daily_correlations(x, y):
                          "rank_ic": x.rank(axis=1).corrwith(y.rank(axis=1), axis=1).where(count >= 3)})
 
 
-def eligible_pool_benchmark(panel, opens, config):
-    """入场日有有效开盘价的合资格股票等权收益，缺出场价则该日基准缺失。"""
+def eligible_pool_benchmark(panel, opens, config, execution=None):
+    """按同样停牌交易约束执行的合资格股票等权基准收益。"""
     calendar = pd.DatetimeIndex(pd.to_datetime(panel.manifest["calendar"]))
     eligible = panel.matrix("eligible", calendar, opens.columns).fillna(False).astype(bool)
+    eligible &= trading_mask(panel, calendar, opens.columns)
     mask = panel.selection_members(opens.index, opens.columns, config)
     mask &= eligible.shift(1, fill_value=False).loc[opens.index]
-    mask &= opens.gt(0) & np.isfinite(opens)
-    forward = future_labels(opens, 1, config)
-    return forward.where(mask).mean(axis=1).mask((mask & forward.isna()).any(axis=1))
+    weights = mask.astype(float)
+    weights = weights.div(weights.sum(axis=1).clip(lower=1), axis=0)
+    if execution is None:
+        execution = execution_inputs(panel, opens.index, opens.columns)
+    benchmark, _, _ = holding_returns(weights, execution, config, horizon=1)
+    return benchmark
 
 
 def _summary(daily, portfolios, config, benchmark=None):
@@ -85,16 +91,17 @@ def _summary(daily, portfolios, config, benchmark=None):
     return row
 
 
-def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_factor=None, benchmark=None):
+def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_factor=None, benchmark=None, execution=None):
     """已按入场日对齐的信号直接进入五层评估，每段从现金起算。"""
     if config.horizons != [1] or config.quantiles != 5:
         raise ValueError("每日五层比较要求 horizons=[1] 且 quantiles=5")
+    if execution is None:
+        raise ValueError("停牌回测需要 execution 数据，请重新运行家族测试并读取执行数据")
     opens = opens.loc[config.start:config.end].loc[start:end]
     dates = opens.index
     if len(dates) < 2:
         raise ValueError("分析期至少需要两个交易日")
     forward = future_labels(opens, 1, config).loc[dates]
-    realized = (opens.shift(-1) / opens - 1).loc[dates]
     summaries, cumulative_ic, long_returns, ls_returns = {}, {}, {}, {}
     for name, aligned in factors:
         if name in summaries:
@@ -116,7 +123,7 @@ def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_f
             weights = leg(high)
             if low is not None:
                 weights = (weights - leg(low)) / 2
-            ret, turnover = _portfolio(weights, forward, realized)
+            ret, turnover, _ = holding_returns(weights, execution, config)
             portfolios[strategy] = ret, turnover
             if strategy in {"longG5", "ls_outer"}:
                 # 标签记在入场日，收益到次日开盘才确认；首日为初始净值。

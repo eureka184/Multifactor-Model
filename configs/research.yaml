@@ -17,3 +17,6 @@ strict_pit: false
 # 当日风险警示与实际上市周年日筛选
 exclude_st: true
 min_listing_years: 1
+# 未知缺价（如停牌转退市/吸收合并后无行情）超期研究近似结算；Config() 默认仍为 error
+max_stale_days: 20
+stale_price_policy: settle_last
