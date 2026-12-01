@@ -92,11 +92,13 @@ def _summary(daily, portfolios, config, benchmark=None):
 
 
 def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_factor=None, benchmark=None, execution=None):
-    """已按入场日对齐的信号直接进入五层评估，每段从现金起算。"""
-    if config.horizons != [1] or config.quantiles != 5:
-        raise ValueError("每日五层比较要求 horizons=[1] 且 quantiles=5")
+    """已按入场日对齐的信号直接进入分层评估，每段从现金起算。"""
+    if config.horizons != [1] or config.quantiles < 4:
+        raise ValueError("每日分层比较要求 horizons=[1] 且 quantiles >= 4")
     if execution is None:
         raise ValueError("停牌回测需要 execution 数据，请重新运行家族测试并读取执行数据")
+    q = config.quantiles
+    top, second = f"longG{q}", f"longG{q - 1}"
     opens = opens.loc[config.start:config.end].loc[start:end]
     dates = opens.index
     if len(dates) < 2:
@@ -113,23 +115,23 @@ def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_f
         y = forward.where(signal.notna())
         daily = daily_correlations(x, y)
         portfolios = {}
-        labels = quantile_groups(signal, 5)
+        labels = quantile_groups(signal, q)
         def leg(g):
             members = labels.eq(g)
             return members.div(members.sum(axis=1).clip(lower=1), axis=0) * config.gross_exposure
 
-        for strategy, high, low in (("ls_outer", 5, 1), ("ls_inner", 4, 2),
-                                     ("longG5", 5, None), ("longG4", 4, None)):
+        for strategy, high, low in (("ls_outer", q, 1), ("ls_inner", q - 1, 2),
+                                     (top, q, None), (second, q - 1, None)):
             weights = leg(high)
             if low is not None:
                 weights = (weights - leg(low)) / 2
             ret, turnover, _ = holding_returns(weights, execution, config)
             portfolios[strategy] = ret, turnover
-            if strategy in {"longG5", "ls_outer"}:
+            if strategy in {top, "ls_outer"}:
                 # 标签记在入场日，收益到次日开盘才确认；首日为初始净值。
                 cumulative = ((1 + ret).cumprod() - 1).shift(1)
                 cumulative.iloc[0] = 0.
-                (long_returns if strategy == "longG5" else ls_returns)[name] = cumulative
+                (long_returns if strategy == top else ls_returns)[name] = cumulative
         summaries[name] = _summary(daily, portfolios, config, benchmark)
         cumulative_ic[name] = daily.ic.cumsum()
         if save_factor is not None:
@@ -139,5 +141,5 @@ def aligned_daily_tables(opens, factors, config, *, start=None, end=None, save_f
         raise ValueError("至少需要一个因子")
     return {"factor_summary": pd.DataFrame.from_dict(summaries, orient="index").rename_axis("factor"),
             "cumulative_ic": pd.DataFrame(cumulative_ic),
-            "longG5_cumulative_return": pd.DataFrame(long_returns),
+            f"{top}_cumulative_return": pd.DataFrame(long_returns),
             "ls_outer_cumulative_return": pd.DataFrame(ls_returns)}

@@ -39,3 +39,18 @@ def test_daily_tables_match_single_factor_on_same_input(tmp_path):
     for name, key in [("ls_outer", "LS_outer"), ("longG5", "long_G5")]:
         curve = tables[f"{name}_cumulative_return"]["demo"]
         np.testing.assert_allclose(curve.loc[nav.index], nav[key]-1, atol=1e-12)
+
+
+def test_daily_tables_support_ten_quantiles_matching_single_factor(tmp_path):
+    panel, raw = make_demo("2018-12-01", "2019-02-28", 30)
+    config = replace(Config.load("configs/research.yaml"), horizons=[1], quantiles=10, min_group_size=2)
+    tables = daily_factor_tables(panel, [("demo", raw)], config)
+    assert "longG10_cumulative_return" in tables
+    _, metrics = run_single_factor(panel, raw, config, tmp_path / "single10", write_report=False)
+    row = tables["factor_summary"].loc["demo"]
+    for name, key in [("ls_outer", "LS_outer"), ("ls_inner", "LS_inner"),
+                      ("longG10", "long_G10"), ("longG9", "long_G9")]:
+        ref = metrics.query("strategy == @key and period == 'all'").iloc[0]
+        assert row[f"{name}_return"] == pytest.approx(ref["total_return"])
+    nav = pd.read_csv(tmp_path / "single10/period_1/net_values.csv", index_col=0, parse_dates=True)
+    np.testing.assert_allclose(tables["longG10_cumulative_return"]["demo"].loc[nav.index], nav["long_G10"] - 1, atol=1e-12)
