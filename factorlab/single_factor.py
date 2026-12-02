@@ -8,6 +8,7 @@ from scipy import stats
 from .signals import prepare_signals, neutralization_inputs
 from .analytics import future_labels
 from .execution import execution_inputs, trading_mask, holding_returns, stale_policy_note
+from .reports import chinese_table
 
 
 def quantile_groups(signal, count):
@@ -346,8 +347,8 @@ def create_report(out, name, report_data, summary, metrics, metadata):
                 pdf.savefig(fig)
                 plt.close(fig)
             # 将完整统计表写进PDF，数值CSV保留全部精度。
-            tables = [summary[(summary.horizon == h) & (summary.period == 'all')].set_index('metric')[['n','mean','ir','skew','excess_kurtosis','t_iid','p_iid','t_hac','p_hac']],
-                      metrics[(metrics.horizon == h) & (metrics.period == 'all')].set_index('strategy')[['annual_return','annual_excess_return','volatility','sharpe_rf0','information_ratio','turnovers','max_drawdown','period_win_rate','pnl']]]
+            tables = [chinese_table(summary[(summary.horizon == h) & (summary.period == 'all')].set_index('metric')[['n','mean','ir','skew','excess_kurtosis','t_iid','p_iid','t_hac','p_hac']]),
+                      chinese_table(metrics[(metrics.horizon == h) & (metrics.period == 'all')].set_index('strategy')[['annual_return','annual_excess_return','volatility','sharpe_rf0','information_ratio','turnovers','max_drawdown','period_win_rate','pnl']])]
             fig, axes = plt.subplots(2, 1, figsize=(12, 8))
             for axis, table in zip(axes, tables):
                 axis.axis('off'); axis.set_title(f'{h}日周期统计（胜率为持有期毛收益>0占比）')
@@ -369,6 +370,6 @@ def create_report(out, name, report_data, summary, metrics, metadata):
             pdf.savefig(fig); plt.close(fig)
     warning_text = '<br>'.join(html.escape(x) for x in metadata['quality']['warnings']+metadata['notes'])
     page = f'<html lang="zh-CN"><meta charset="utf-8"><style>body{{max-width:1200px;margin:30px auto;font:15px system-ui}}img{{width:100%}}td,th{{padding:6px;border:1px solid #ccc}}table{{border-collapse:collapse;font-size:11px}}</style><h1>单因子：{html.escape(name)}</h1><p>{warning_text}</p><a href="report.pdf">下载PDF报告</a>'
-    page += summary[summary.period == 'all'].to_html(index=False) + metrics[metrics.period == 'all'].to_html(index=False)
+    page += chinese_table(summary[summary.period == 'all']).to_html(index=False) + chinese_table(metrics[metrics.period == 'all']).to_html(index=False)
     page += ''.join(f'<img src="{image}">' for image in images) + '</html>'
     (out/'report.html').write_text(page, encoding='utf-8')

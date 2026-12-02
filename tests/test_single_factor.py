@@ -45,6 +45,9 @@ def test_single_end_to_end(tmp_path):
     assert {'LS_outer','LS_inner','long_G1','short_G5'}.issubset(metrics.strategy)
     assert (tmp_path/'run'/'report.pdf').stat().st_size > 10000
     assert (tmp_path/'run'/'period_5'/'net_values.csv').exists()
+    html_report = (tmp_path/'run'/'report.html').read_text(encoding='utf-8')
+    for header in ('样本期数', '年化收益', '年化超额', '夏普比率', '最大回撤'):
+        assert header in html_report
 
 
 def test_open_to_open_group_math_and_missing_quotes(tmp_path):

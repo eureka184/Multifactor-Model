@@ -9,7 +9,7 @@ from factorlab.config import Config
 from factorlab.daily_comparison import aligned_daily_tables
 from tests.sample import make_demo
 from factorlab.family import load_selected_factors, run_family_test
-from factorlab.reports import export_daily_tables
+from factorlab.reports import chinese_table, export_daily_tables
 
 
 def test_research_workbook_keeps_factor_names(tmp_path):
@@ -17,7 +17,23 @@ def test_research_workbook_keeps_factor_names(tmp_path):
     frame = pd.DataFrame({"ic_mean": [.1, -.1]},
                          index=pd.Index(["momentum_5", "turnover_mean_10"], name="factor"))
     folder = export_daily_tables({"research_summary": frame}, tmp_path/"reports")
-    pd.testing.assert_frame_equal(pd.read_excel(folder/"research_summary.xlsx", index_col=0), frame)
+    pd.testing.assert_frame_equal(pd.read_excel(folder/"research_summary.xlsx", index_col=0),
+                                  chinese_table(frame))
+
+
+def test_chinese_table_translates_daily_and_dynamic_columns():
+    idx = pd.MultiIndex.from_tuples([("f1", "f2")], names=["factor_a", "factor_b"])
+    frame = pd.DataFrame(
+        [[0.05, -0.10, 0.12, 1.5]],
+        index=idx,
+        columns=["ic_mean", "ls_outer_max_drawdown", "longG10_annual_excess_return", "custom_metric"],
+    )
+    frame.columns.name = "metric"
+    translated = chinese_table(frame)
+    assert list(translated.columns) == ["IC均值", "外层多空最大回撤", "G10多头年化超额", "custom_metric"]
+    assert translated.columns.name == "指标"
+    assert translated.index.names == ["因子A", "因子B"]
+    assert list(frame.columns) == ["ic_mean", "ls_outer_max_drawdown", "longG10_annual_excess_return", "custom_metric"]
 
 
 def test_summary_column_scales_follow_metric_direction(tmp_path):

@@ -96,6 +96,13 @@ def _daily_residual(response, *predictors):
     return pd.DataFrame(output, index=response.index, columns=response.columns)
 
 
+def unadjusted_reversal(panel, config=None):
+    """不做路径动量状态回归的 20 日对数反转，返回收盘后可用的负标准化收益。"""
+    close, universe = _caitong_inputs(panel, config)
+    ret = np.log(close / close.shift(20))
+    return -_caitong_standardize(ret, universe)
+
+
 def path_adjusted_reversal(panel, config=None):
     """20 日路径动量解释同期对数收益，返回收盘后可用的负截面残差。"""
     close, universe = _caitong_inputs(panel, config)
@@ -120,8 +127,8 @@ def _industry_size_controls(panel, dates, symbols):
     return codes, np.log(cap.where(cap > 0))
 
 
-def composite_momentum(panel, config=None):
-    """四种价格形态、两个窗口，控制行业与总市值。"""
+def _composite_momentum(panel, config=None, *, reversal_mapping=True):
+    """四种价格形态、两个窗口，控制行业与总市值，可选是否做反转分组映射。"""
     close, universe = _caitong_inputs(panel, config)
     dates, symbols = close.index, close.columns
     def field(name):
@@ -145,15 +152,29 @@ def composite_momentum(panel, config=None):
         for raw in ((close - floor) / width, close.rolling(window).rank(pct=True),
                     strong.rolling(window).mean(), gap.rolling(window).sum() / width):
             errors = _daily_residual(_caitong_standardize(raw, universe), r20, r60)
-            high_rank = errors.where(hot).rank(axis=1, pct=True)
-            other_rank = errors.where(~hot).rank(axis=1, pct=True)
-            mapped = (.8 * high_rank).where(hot, .8 * other_rank + .2)
-            adjusted = _industry_size_residual(mapped, codes, size)
+            if reversal_mapping:
+                high_rank = errors.where(hot).rank(axis=1, pct=True)
+                other_rank = errors.where(~hot).rank(axis=1, pct=True)
+                score = (.8 * high_rank).where(hot, .8 * other_rank + .2)
+            else:
+                score = errors.rank(axis=1, pct=True)
+            adjusted = _industry_size_residual(score, codes, size)
             total = adjusted if total is None else total + adjusted
     return total / 8
 
-def rebound_adjusted_low_volatility(panel, config=None):
-    """行业、总市值与 BP 调整后的日残差波动，再剔除先前反弹幅度的影响。"""
+
+def composite_momentum(panel, config=None):
+    """四种价格形态、两个窗口，做反转分组映射并控制行业与总市值。"""
+    return _composite_momentum(panel, config, reversal_mapping=True)
+
+
+def composite_momentum_unmapped(panel, config=None):
+    """四种价格形态、两个窗口，不做反转分组映射（直接全截面分位排序），控制行业与总市值。"""
+    return _composite_momentum(panel, config, reversal_mapping=False)
+
+
+def _idiosyncratic_volatility(panel, config=None):
+    """行业、总市值与 BP 调整后的 60 日特质收益率标准差。"""
     close, universe = _caitong_inputs(panel, config)
     dates, symbols = close.index, close.columns
     industry, size = _industry_size_controls(panel, dates, symbols)
@@ -162,6 +183,19 @@ def rebound_adjusted_low_volatility(panel, config=None):
     returns = close.pct_change(fill_method=None).where(universe)
     specific = _industry_size_residual(returns.where(universe), industry, size, bp)
     volatility = specific.rolling(60, min_periods=60).std()
+    return close, universe, volatility
+
+
+def unadjusted_low_volatility(panel, config=None):
+    """不做反弹幅度状态回归的 60 日特质低波动因子。"""
+    _, universe, volatility = _idiosyncratic_volatility(panel, config)
+    return -_caitong_standardize(volatility, universe)
+
+
+def rebound_adjusted_low_volatility(panel, config=None):
+    """行业、总市值与 BP 调整后的日残差波动，再剔除先前反弹幅度的影响。"""
+    close, universe, volatility = _idiosyncratic_volatility(panel, config)
+    dates, symbols = close.index, close.columns
     adjusted_low = (panel.matrix("low", dates, symbols) / panel.matrix("close", dates, symbols)) * close
     # t-249 至 t-20 两端均包含，对应 230 个交易日。
     floor = adjusted_low.rolling(230, min_periods=230).min().shift(20)
